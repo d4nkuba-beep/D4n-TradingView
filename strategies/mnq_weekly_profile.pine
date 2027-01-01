@@ -1,0 +1,121 @@
+//@version=6
+// MNQ Weekly Profile Zones: research strategy, REJECTED in out-of-sample test, do not trade live (see WEEKLY_PROFILE.md).
+// Zones = POC / VAH / VAL of the PREVIOUS week, from a standard volume profile built on chart bars
+// (bar volume spread evenly over the bar's range, 70 % value area).
+// Chart: CME_MINI:MNQ1!, 15 minutes, electronic trading hours.
+strategy("MNQ Weekly Profile Zones", overlay = true, initial_capital = 25000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.62, slippage = 1,
+     margin_long = 0, margin_short = 0, calc_on_every_tick = false)
+
+mode    = input.string("Rejection", "Entry mode", options = ["Rejection", "Breakout"])
+trendOn = input.bool(false, "Only with EMA 20/50 trend")
+rr      = input.float(1.5, "Target in R", minval = 0.25, step = 0.25)
+halfAtr = input.float(0.5, "Zone half width in ATR", minval = 0.05, step = 0.05)
+bufAtr  = input.float(0.25, "Stop buffer in ATR", minval = 0.0, step = 0.05)
+minStop = input.float(10.0, "Min stop (points)", minval = 1)
+maxDay  = input.int(2, "Max trades per day", minval = 1)
+vaPct   = input.float(70, "Value area %", minval = 10, maxval = 95)
+binPts  = input.float(5.0, "Profile bin (points)", minval = 0.25)
+dirIn   = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"])
+
+TZ = "America/New_York"
+bool entryWin = not na(time(timeframe.period, "0930-1500:23456", TZ))
+int  hm       = hour(time_close, TZ) * 100 + minute(time_close, TZ)
+bool flatNow  = hm >= 1545 and hm < 1800
+bool newDay   = dayofweek(time_tradingday, "UTC") != dayofweek(time_tradingday[1], "UTC")
+bool newWeek  = timeframe.change("1W")
+
+// ---- profile of the running week ----
+var map<int, float> prof = map.new<int, float>()
+var float poc = na
+var float vah = na
+var float val = na
+var int weeks = 0
+
+if newWeek
+    weeks += 1
+    poc := na, vah := na, val := na
+    // weeks == 1 means the finished week was only partly loaded
+    if weeks > 1 and prof.size() > 0
+        array<int> ks = prof.keys()
+        int lo = ks.min()
+        int hi = ks.max()
+        float total = 0.0
+        float best = -1.0
+        int p = lo
+        for k in ks
+            float v = prof.get(k)
+            total += v
+            if v > best or (v == best and k < p)
+                best := v
+                p := k
+        int a = p
+        int b = p
+        float acc = best
+        while acc < total * vaPct / 100 and (a > lo or b < hi)
+            float up = b < hi ? nz(prof.get(b + 1)) : -1.0
+            float dn = a > lo ? nz(prof.get(a - 1)) : -1.0
+            if up >= dn
+                b += 1
+                acc += up
+            else
+                a -= 1
+                acc += dn
+        poc := (p + 0.5) * binPts
+        vah := (b + 1) * binPts
+        val := a * binPts
+    prof.clear()
+
+int b0 = math.floor(low / binPts)
+int b1 = math.floor(high / binPts)
+float share = nz(volume) / (b1 - b0 + 1)
+for k = b0 to b1
+    prof.put(k, nz(prof.get(k)) + share)
+
+// ---- signals (confirmed bar close, one try per zone and day) ----
+float atr  = ta.atr(14)
+float emaF = ta.ema(close, 20)
+float emaS = ta.ema(close, 50)
+plot(poc, "POC previous week", color.orange, 2, plot.style_linebr)
+plot(vah, "VAH previous week", color.red, 1, plot.style_linebr)
+plot(val, "VAL previous week", color.green, 1, plot.style_linebr)
+
+var array<bool> used = array.new<bool>(3, false)
+var int nDay = 0
+if newDay
+    used.fill(false)
+    nDay := 0
+
+int sig = 0
+float stopPx = na
+int zone = -1
+if entryWin and not flatNow and strategy.position_size == 0 and nDay < maxDay
+    array<float> lv = array.from(poc, vah, val)
+    for i = 0 to 2
+        float l = lv.get(i)
+        if sig == 0 and not na(l) and not used.get(i)
+            float top = l + halfAtr * atr
+            float bot = l - halfAtr * atr
+            bool lg = mode == "Rejection" ? close[1] > top and low <= top and close > top : close[1] <= top and close > top and open <= top
+            bool sh = mode == "Rejection" ? close[1] < bot and high >= bot and close < bot : close[1] >= bot and close < bot and open >= bot
+            lg := lg and (not trendOn or emaF > emaS) and dirIn != "Short only"
+            sh := sh and (not trendOn or emaF < emaS) and dirIn != "Long only"
+            if lg or sh
+                sig := lg ? 1 : -1
+                zone := i
+                stopPx := lg ? math.min(low, bot) - bufAtr * atr : math.max(high, top) + bufAtr * atr
+
+if sig != 0
+    used.set(zone, true)
+    nDay += 1
+    float risk = math.max(math.abs(close - stopPx), minStop)
+    float sl = math.round_to_mintick(close - sig * risk)
+    float tp = math.round_to_mintick(close + sig * risk * rr)
+    string z = zone == 0 ? "POC" : zone == 1 ? "VAH" : "VAL"
+    strategy.entry(sig > 0 ? "L" : "S", sig > 0 ? strategy.long : strategy.short, comment = z)
+    strategy.exit("X", sig > 0 ? "L" : "S", stop = sl, limit = tp)
+    alert((sig > 0 ? "LONG " : "SHORT ") + z + " @ " + str.tostring(close) + " SL " + str.tostring(sl) + " TP " + str.tostring(tp), alert.freq_once_per_bar_close)
+
+if flatNow and strategy.position_size != 0
+    strategy.close_all("time", immediately = true)

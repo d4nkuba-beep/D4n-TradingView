@@ -6,6 +6,7 @@ als TradingView-Strategie plus lokaler Python-Backtest.
 | Datei | Inhalt |
 |---|---|
 | `strategies/mnq_m5_sweep.pine` | Pine v6 `strategy()` für TradingView (MNQ1!, 5 Minuten) |
+| `strategies/mnq_weekly_profile.pine` | Forschung: Vorwochen-Volumenprofil, **verworfen**, siehe [`WEEKLY_PROFILE.md`](WEEKLY_PROFILE.md) |
 | `backtest/sweep_backtest.py` | Python-Nachbau der Sweep-Regeln, Bar für Bar, ohne Lookahead |
 | `backtest/orb_backtest.py` | Opening-Range-Breakout-Modul |
 | `backtest/combined_backtest.py` | Beide Setups zusammen, so wie das Pine-Script handelt |
